@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import './SeatBooking.css';
 
 const SEAT_STATUS = {
@@ -14,6 +14,7 @@ const SEAT_PRICES = {
 };
 
 const MAX_SEATS_PER_BOOKING = 8;
+const STORAGE_KEY = 'greenstitch-booked-seats';
 
 const SeatBooking = () => {
     const ROWS = 8;
@@ -21,14 +22,19 @@ const SeatBooking = () => {
 
     const initializeSeats = () => {
         const seats = [];
+        // Load booked seats from localStorage
+        const bookedSeats = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+        const bookedSet = new Set(bookedSeats);
+
         for (let row = 0; row < ROWS; row++) {
             const rowSeats = [];
             for (let seat = 0; seat < SEATS_PER_ROW; seat++) {
+                const seatId = `${row}-${seat}`;
                 rowSeats.push({
-                    id: `${row}-${seat}`,
+                    id: seatId,
                     row: row,
                     seat: seat,
-                    status: SEAT_STATUS.AVAILABLE
+                    status: bookedSet.has(seatId) ? SEAT_STATUS.BOOKED : SEAT_STATUS.AVAILABLE
                 });
             }
             seats.push(rowSeats);
@@ -37,29 +43,185 @@ const SeatBooking = () => {
     };
 
     const [seats, setSeats] = useState(initializeSeats());
+    const [errorMessage, setErrorMessage] = useState('');
 
-    // TODO: Implement all required functionality below
+    // Clear error message after 3 seconds
+    useEffect(() => {
+        if (errorMessage) {
+            const timer = setTimeout(() => setErrorMessage(''), 3000);
+            return () => clearTimeout(timer);
+        }
+    }, [errorMessage]);
 
-    const getSeatPrice = (row) => { return 0; };
-    const getSelectedCount = () => { return 0; };
-    const getBookedCount = () => { return 0; };
-    const getAvailableCount = () => { return 0; };
-    const calculateTotalPrice = () => { return 0; };
+    // Get seat price based on row
+    const getSeatPrice = (row) => {
+        if (row >= 0 && row <= 2) return SEAT_PRICES.PREMIUM;    // Rows A-C
+        if (row >= 3 && row <= 5) return SEAT_PRICES.STANDARD;   // Rows D-F
+        if (row >= 6 && row <= 7) return SEAT_PRICES.ECONOMY;    // Rows G-H
+        return 0;
+    };
 
-    const handleSeatClick = (row, seat) => {
-        // TODO: Implement seat selection logic
+    // Count selected seats
+    const getSelectedCount = () => {
+        return seats.flat().filter(seat => seat.status === SEAT_STATUS.SELECTED).length;
+    };
+
+    // Count booked seats
+    const getBookedCount = () => {
+        return seats.flat().filter(seat => seat.status === SEAT_STATUS.BOOKED).length;
+    };
+
+    // Count available seats
+    const getAvailableCount = () => {
+        return seats.flat().filter(seat => seat.status === SEAT_STATUS.AVAILABLE).length;
+    };
+
+    // Calculate total price of selected seats
+    const calculateTotalPrice = () => {
+        return seats.flat()
+            .filter(seat => seat.status === SEAT_STATUS.SELECTED)
+            .reduce((total, seat) => total + getSeatPrice(seat.row), 0);
+    };
+
+    // Check if selecting a seat would create an isolated available seat in the row
+    const wouldCreateIsolatedSeat = (rowSeats, seatIndex, newStatus) => {
+        // Create a copy of the row with the proposed change
+        const simulatedRow = rowSeats.map((seat, idx) => ({
+            ...seat,
+            status: idx === seatIndex ? newStatus : seat.status
+        }));
+
+        // Check each available seat in the row
+        for (let i = 0; i < simulatedRow.length; i++) {
+            if (simulatedRow[i].status === SEAT_STATUS.AVAILABLE) {
+                // Check if this available seat is isolated between selected/booked seats
+                const leftSeat = i > 0 ? simulatedRow[i - 1] : null;
+                const rightSeat = i < simulatedRow.length - 1 ? simulatedRow[i + 1] : null;
+
+                const leftIsSelectedOrBooked = leftSeat && 
+                    (leftSeat.status === SEAT_STATUS.SELECTED || leftSeat.status === SEAT_STATUS.BOOKED);
+                const rightIsSelectedOrBooked = rightSeat && 
+                    (rightSeat.status === SEAT_STATUS.SELECTED || rightSeat.status === SEAT_STATUS.BOOKED);
+
+                // If available seat has selected/booked on both sides, it's isolated
+                if (leftIsSelectedOrBooked && rightIsSelectedOrBooked) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    const handleSeatClick = (row, seatIndex) => {
+        const clickedSeat = seats[row][seatIndex];
+
+        // Cannot select booked seats
+        if (clickedSeat.status === SEAT_STATUS.BOOKED) {
+            return;
+        }
+
+        // If seat is already selected, deselect it
+        if (clickedSeat.status === SEAT_STATUS.SELECTED) {
+            // Check if deselecting would create an isolated seat
+            if (wouldCreateIsolatedSeat(seats[row], seatIndex, SEAT_STATUS.AVAILABLE)) {
+                setErrorMessage('Cannot deselect: would leave an isolated available seat');
+                return;
+            }
+
+            setSeats(prevSeats => {
+                const newSeats = prevSeats.map(r => r.map(s => ({ ...s })));
+                newSeats[row][seatIndex].status = SEAT_STATUS.AVAILABLE;
+                return newSeats;
+            });
+            setErrorMessage('');
+            return;
+        }
+
+        // Check max seats limit
+        if (getSelectedCount() >= MAX_SEATS_PER_BOOKING) {
+            setErrorMessage(`Cannot select more than ${MAX_SEATS_PER_BOOKING} seats per booking`);
+            return;
+        }
+
+        // Check if selecting would create an isolated available seat
+        if (wouldCreateIsolatedSeat(seats[row], seatIndex, SEAT_STATUS.SELECTED)) {
+            setErrorMessage('Cannot select: would leave an isolated available seat');
+            return;
+        }
+
+        // Select the seat
+        setSeats(prevSeats => {
+            const newSeats = prevSeats.map(r => r.map(s => ({ ...s })));
+            newSeats[row][seatIndex].status = SEAT_STATUS.SELECTED;
+            return newSeats;
+        });
+        setErrorMessage('');
     };
 
     const handleBookSeats = () => {
-        // TODO: Implement booking logic
+        const selectedCount = getSelectedCount();
+        if (selectedCount === 0) return;
+
+        const totalPrice = calculateTotalPrice();
+        const confirmed = window.confirm(
+            `Confirm booking:\n\nSeats: ${selectedCount}\nTotal Price: ₹${totalPrice}\n\nProceed with booking?`
+        );
+
+        if (confirmed) {
+            // Get currently booked seats from storage
+            const existingBooked = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+            
+            // Get newly selected seats
+            const newlyBooked = seats.flat()
+                .filter(seat => seat.status === SEAT_STATUS.SELECTED)
+                .map(seat => seat.id);
+
+            // Combine and save to localStorage
+            const allBooked = [...existingBooked, ...newlyBooked];
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(allBooked));
+
+            // Update state
+            setSeats(prevSeats => {
+                return prevSeats.map(row => 
+                    row.map(seat => ({
+                        ...seat,
+                        status: seat.status === SEAT_STATUS.SELECTED ? SEAT_STATUS.BOOKED : seat.status
+                    }))
+                );
+            });
+            setErrorMessage('');
+        }
     };
 
     const handleClearSelection = () => {
-        // TODO: Implement clear selection logic
+        setSeats(prevSeats => {
+            return prevSeats.map(row => 
+                row.map(seat => ({
+                    ...seat,
+                    status: seat.status === SEAT_STATUS.SELECTED ? SEAT_STATUS.AVAILABLE : seat.status
+                }))
+            );
+        });
+        setErrorMessage('');
     };
 
     const handleReset = () => {
-        // TODO: Implement reset logic
+        const confirmed = window.confirm('Are you sure you want to reset all seats? This will clear all bookings.');
+        if (confirmed) {
+            // Clear localStorage
+            localStorage.removeItem(STORAGE_KEY);
+            
+            // Reset all seats to available
+            setSeats(prevSeats => {
+                return prevSeats.map(row => 
+                    row.map(seat => ({
+                        ...seat,
+                        status: SEAT_STATUS.AVAILABLE
+                    }))
+                );
+            });
+            setErrorMessage('');
+        }
     };
 
     return (
@@ -69,6 +231,12 @@ const SeatBooking = () => {
             data-testid="seat-booking-container"
         >
             <h1 data-testid="app-title">GreenStitch Seat Booking System</h1>
+
+            {errorMessage && (
+                <div className="error-message" data-testid="error-message">
+                    {errorMessage}
+                </div>
+            )}
 
             <div className="info-panel" data-testid="info-panel">
                 <div className="info-item" data-testid="available-info">
